@@ -16,6 +16,10 @@ Durable observations and cross-loop triggers for the listing product.
 
 ## Observations
 
+- 2026-12-13: all workflows bumped to node-24 action runtimes (checkout v7,
+  setup-uv v7 -- no floating tags past v7 --, docker actions v4-v7), pushed
+  direct to main; tests.yml verified green via workflow_dispatch. Same bump
+  landed the same day in content, gazette (PR #15), proctor and pl.
 - 2026-10-24: BFI emails (friend's sample of 2) arrived Thu 2026-10-08
   17:31 UK and Mon 2026-10-19 before 18:02 UK. Email time is not site
   publish time: Godzilla listed the same day, Dune wave 2 listed next
