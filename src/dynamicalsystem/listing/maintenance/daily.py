@@ -27,6 +27,7 @@ from dynamicalsystem.listing.scraper.changes import ChangeDetector
 from dynamicalsystem.listing.scraper.completion import CompletionChecker
 from dynamicalsystem.listing.storage.db import Database
 from dynamicalsystem.listing.config import Config
+from dynamicalsystem.listing.maintenance import notice
 
 
 @dataclass
@@ -291,13 +292,14 @@ def window_start(now: datetime,
     return opening.astimezone(ZoneInfo("UTC"))
 
 
-def is_full_sweep_due(db: Database, now: datetime) -> Tuple[bool, str]:
+def is_full_sweep_due(db: Database, now: datetime) -> Tuple[bool, str, bool]:
     """Decide whether this hourly firing should run a full sweep.
 
     Due when no full sweep has completed non-critically (exit 0 or 1) since
     the window opened, and fewer than Config.MAX_FULL_SWEEPS_PER_WINDOW full
     sweeps have been attempted in the window. Challenged runs never count as
-    attempts: they made one request and stopped.
+    attempts: they made one request and stopped. The third return value is
+    True only when the per-window attempt cap has been reached.
     """
     ws = window_start(now)
     ws_iso = ws.isoformat()
@@ -305,13 +307,42 @@ def is_full_sweep_due(db: Database, now: datetime) -> Tuple[bool, str]:
     completed = [r for r in full_runs if r.get('exit_code') in (0, 1)]
     if completed:
         return False, (f"full sweep completed at {completed[-1]['started_at']} "
-                       f"(exit {completed[-1]['exit_code']}) in window from {ws_iso}")
+                       f"(exit {completed[-1]['exit_code']}) in window from {ws_iso}"), False
     if len(full_runs) >= Config.MAX_FULL_SWEEPS_PER_WINDOW:
         return False, (f"{len(full_runs)} full sweeps attempted since {ws_iso}, "
-                       f"all critical; cap {Config.MAX_FULL_SWEEPS_PER_WINDOW} reached")
+                       f"all critical; cap {Config.MAX_FULL_SWEEPS_PER_WINDOW} reached"), True
     challenged = db.get_sweep_runs_since(ws_iso, outcome='challenged')
     return True, (f"no completed full sweep since {ws_iso} "
-                  f"({len(full_runs)} critical attempts, {len(challenged)} challenged runs)")
+                  f"({len(full_runs)} critical attempts, {len(challenged)} challenged runs)"), False
+
+
+def sweep_verdict(summary: ScrapeRunSummary, exit_code: int) -> Tuple[str, List[str]]:
+    """Map a completed full sweep (outcome 'full') to a notice verdict and
+    its fact lines, in the house ops-notice format.
+    """
+    if exit_code == 0:
+        facts = []
+        if summary.new_dates_found > 0:
+            facts.append(f"new dates {summary.new_dates_found}")
+        if summary.changes_detected > 0:
+            facts.append(f"changes {summary.changes_detected}")
+        return ("changed", facts) if facts else ("ok", [])
+    if exit_code == 1:
+        if summary.errors:
+            return "FAILED", [f"{len(summary.errors)} dates failed", notice.cause(summary.errors[0])]
+        return "FAILED", ["dates failed"]
+    return "FAILED", [(notice.cause(summary.errors[0]) if summary.errors else "critical failure"),
+                      "action: see journal"]
+
+
+def _post_notice(notifier: Optional[notice.Notifier], text: str) -> None:
+    """Best-effort notice post. Never raises, never alters the exit code."""
+    if notifier is None:
+        return
+    try:
+        notifier.send(text)
+    except Exception as e:
+        logging.getLogger(__name__).error(f"Could not send ops notice: {e}")
 
 
 def _copy_fetch_stats(summary: ScrapeRunSummary, fetcher) -> None:
@@ -411,6 +442,7 @@ def main(argv=None):
     logger.info("=" * 60)
 
     exit_code = 0
+    notifier: Optional[notice.Notifier] = None
 
     try:
         # Validate configuration
@@ -418,12 +450,21 @@ def main(argv=None):
             logger.error("Configuration validation failed")
             return 2
 
+        # Ops notices go out on every path except dry runs
+        if not args.dry_run:
+            notifier = notice.Notifier.from_env()
+
         # Hourly mode: only sweep when due
         if args.when_due and not args.dry_run:
-            due, reason = is_full_sweep_due(Database(Config.DB_PATH), datetime.now(ZoneInfo("UTC")))
+            due, reason, cap_reached = is_full_sweep_due(Database(Config.DB_PATH),
+                                                         datetime.now(ZoneInfo("UTC")))
             logger.info(f"Due check: {reason}")
             if not due:
                 logger.info("Not due: exiting without making any request")
+                if cap_reached:
+                    _post_notice(notifier, notice.message("sweep", "FAILED",
+                                                          ["sweep cap reached",
+                                                           "action: check cloudflare block"]))
                 return 0
 
         # Run maintenance
@@ -438,8 +479,29 @@ def main(argv=None):
         if summary.outcome == 'challenged':
             exit_code = 0
             logger.warning("Run stopped at Cloudflare challenge; retrying on the next timer firing")
+            # Only the first challenged run of the window posts: later ones
+            # carry no new state.
+            if notifier is not None:
+                try:
+                    now = datetime.now(ZoneInfo("UTC"))
+                    prior = Database(Config.DB_PATH).get_sweep_runs_since(
+                        window_start(now).isoformat(), outcome='challenged')
+                except Exception as e:
+                    logger.error(f"Could not query prior challenged runs: {e}")
+                else:
+                    if len(prior) == 0:
+                        next_firing = now.replace(minute=30, second=0, microsecond=0)
+                        if next_firing <= now:
+                            next_firing += timedelta(hours=1)
+                        _post_notice(notifier, notice.message(
+                            "sweep", "pending",
+                            ["cloudflare challenge",
+                             f"next retry {next_firing.strftime('%H:%M')} UTC"]))
         else:
             exit_code = determine_exit_code(summary)
+            if summary.outcome == 'full':
+                verdict, facts = sweep_verdict(summary, exit_code)
+                _post_notice(notifier, notice.message("sweep", verdict, facts))
 
         # Record the run and ping healthcheck (full sweeps only)
         if not args.dry_run:
@@ -455,6 +517,8 @@ def main(argv=None):
         logger.error(f"Fatal error: {e}", exc_info=True)
         exit_code = 2
         if not args.dry_run:
+            _post_notice(notifier, notice.message("sweep", "FAILED",
+                                                  [notice.cause(e), "action: see journal"]))
             ping_healthcheck(False)
 
     finally:

@@ -13,6 +13,7 @@ from dynamicalsystem.listing.maintenance.daily import (
     ScrapeRunSummary,
     setup_logging,
     log_summary,
+    sweep_verdict,
 )
 from dynamicalsystem.listing.config import Config
 
@@ -535,21 +536,23 @@ class TestWhenDue:
 
     def test_due_when_no_runs(self, db):
         from dynamicalsystem.listing.maintenance.daily import is_full_sweep_due
-        due, reason = is_full_sweep_due(db, self._utc('2026-10-25T18:30:00+00:00'))
+        due, reason, cap_reached = is_full_sweep_due(db, self._utc('2026-10-25T18:30:00+00:00'))
         assert due and 'no completed full sweep' in reason
+        assert not cap_reached
 
     def test_not_due_after_completed_full_sweep_in_window(self, db):
         from dynamicalsystem.listing.maintenance.daily import is_full_sweep_due
         db.record_sweep_run(self._row('2026-10-25T18:30:05+00:00', exit_code=1))
-        due, reason = is_full_sweep_due(db, self._utc('2026-10-25T19:30:00+00:00'))
+        due, reason, cap_reached = is_full_sweep_due(db, self._utc('2026-10-25T19:30:00+00:00'))
         assert not due and 'completed at 2026-10-25T18:30:05' in reason
+        assert not cap_reached
 
     def test_due_again_once_next_window_opens(self, db):
         from dynamicalsystem.listing.maintenance.daily import is_full_sweep_due
         db.record_sweep_run(self._row('2026-10-25T18:30:05+00:00'))
-        due, _ = is_full_sweep_due(db, self._utc('2026-10-26T17:30:00+00:00'))  # 17:30 UK, before 18:00
+        due, _, _ = is_full_sweep_due(db, self._utc('2026-10-26T17:30:00+00:00'))  # 17:30 UK, before 18:00
         assert not due
-        due, _ = is_full_sweep_due(db, self._utc('2026-10-26T18:30:00+00:00'))
+        due, _, _ = is_full_sweep_due(db, self._utc('2026-10-26T18:30:00+00:00'))
         assert due
 
     def test_challenged_runs_do_not_count_as_attempts(self, db):
@@ -557,18 +560,21 @@ class TestWhenDue:
         for h in ('18', '19', '20', '21'):
             db.record_sweep_run(self._row(f'2026-10-25T{h}:30:00+00:00', outcome='challenged',
                                           requests=1, challenges=1))
-        due, reason = is_full_sweep_due(db, self._utc('2026-10-25T22:30:00+00:00'))
+        due, reason, cap_reached = is_full_sweep_due(db, self._utc('2026-10-25T22:30:00+00:00'))
         assert due and '4 challenged runs' in reason
+        assert not cap_reached
 
     def test_cap_on_critical_full_sweeps(self, db, monkeypatch):
         from dynamicalsystem.listing.maintenance.daily import is_full_sweep_due
         monkeypatch.setattr(Config, 'MAX_FULL_SWEEPS_PER_WINDOW', 2)
         db.record_sweep_run(self._row('2026-10-25T18:30:00+00:00', exit_code=2))
-        due, _ = is_full_sweep_due(db, self._utc('2026-10-25T19:30:00+00:00'))
+        due, _, cap_reached = is_full_sweep_due(db, self._utc('2026-10-25T19:30:00+00:00'))
         assert due
+        assert not cap_reached
         db.record_sweep_run(self._row('2026-10-25T19:30:00+00:00', exit_code=2))
-        due, reason = is_full_sweep_due(db, self._utc('2026-10-25T20:30:00+00:00'))
+        due, reason, cap_reached = is_full_sweep_due(db, self._utc('2026-10-25T20:30:00+00:00'))
         assert not due and 'cap 2 reached' in reason
+        assert cap_reached
 
     @patch('dynamicalsystem.listing.maintenance.daily.Database')
     @patch('dynamicalsystem.listing.maintenance.daily.BFIFetcher')
@@ -615,7 +621,7 @@ class TestWhenDue:
     @patch('dynamicalsystem.listing.maintenance.daily.is_full_sweep_due')
     @patch('dynamicalsystem.listing.maintenance.daily.Database')
     def test_main_when_due_skips_if_not_due(self, mock_db, mock_due, mock_run, mock_record, mock_ping):
-        mock_due.return_value = (False, 'full sweep completed at t')
+        mock_due.return_value = (False, 'full sweep completed at t', False)
         assert main(['--when-due']) == 0
         mock_run.assert_not_called()
         mock_record.assert_not_called()
@@ -626,8 +632,9 @@ class TestWhenDue:
     @patch('dynamicalsystem.listing.maintenance.daily.is_full_sweep_due')
     @patch('dynamicalsystem.listing.maintenance.daily.Database')
     def test_main_when_due_challenged_exits_zero_and_records(self, mock_db, mock_due, mock_run,
-                                                             mock_record, mock_ping):
-        mock_due.return_value = (True, 'no completed full sweep')
+                                                             mock_record, mock_ping, capsys):
+        mock_due.return_value = (True, 'no completed full sweep', False)
+        mock_db.return_value.get_sweep_runs_since.return_value = []
         mock_run.return_value = ScrapeRunSummary(started_at='t', completed_at='t',
                                                  errors=['horizon_scan: challenge'],
                                                  requests=1, challenges=1, outcome='challenged')
@@ -635,6 +642,11 @@ class TestWhenDue:
         mock_run.assert_called_once_with(dry_run=False, abort_on_challenge=True)
         assert mock_record.call_args[0][1] == 0
         mock_ping.assert_not_called()
+        # First challenged run of the window posts a pending notice
+        out = capsys.readouterr().out
+        assert '[~] listing sweep: pending' in out
+        assert 'cloudflare challenge' in out
+        assert 'next retry' in out
 
     @patch('dynamicalsystem.listing.maintenance.daily.ping_healthcheck')
     @patch('dynamicalsystem.listing.maintenance.daily.record_sweep')
@@ -643,11 +655,26 @@ class TestWhenDue:
     @patch('dynamicalsystem.listing.maintenance.daily.Database')
     def test_main_when_due_full_sweep_uses_normal_exit_code(self, mock_db, mock_due, mock_run,
                                                             mock_record, mock_ping):
-        mock_due.return_value = (True, 'no completed full sweep')
+        mock_due.return_value = (True, 'no completed full sweep', False)
         mock_run.return_value = ScrapeRunSummary(started_at='t', completed_at='t',
                                                  dates_scraped=10, errors=['e'] * 2)
         assert main(['--when-due']) == 1
         mock_ping.assert_called_once_with(False)
+
+    @patch('dynamicalsystem.listing.maintenance.daily.ping_healthcheck')
+    @patch('dynamicalsystem.listing.maintenance.daily.record_sweep')
+    @patch('dynamicalsystem.listing.maintenance.daily.run_daily_maintenance')
+    @patch('dynamicalsystem.listing.maintenance.daily.is_full_sweep_due')
+    @patch('dynamicalsystem.listing.maintenance.daily.Database')
+    def test_main_when_due_not_due_cap_reached_posts_failed(self, mock_db, mock_due, mock_run,
+                                                            mock_record, mock_ping, capsys):
+        mock_due.return_value = (False, 'cap 2 reached', True)
+        assert main(['--when-due']) == 0
+        mock_run.assert_not_called()
+        out = capsys.readouterr().out
+        assert '[!] listing sweep: FAILED' in out
+        assert 'sweep cap reached' in out
+        assert 'action: check cloudflare block' in out
 
     @patch('dynamicalsystem.listing.maintenance.daily.record_sweep')
     @patch('dynamicalsystem.listing.maintenance.daily.run_daily_maintenance')
@@ -663,3 +690,56 @@ class TestWhenDue:
         monkeypatch.setattr(Config, 'SWEEP_WINDOW_START', '18:00')
         monkeypatch.setattr(Config, 'MAX_FULL_SWEEPS_PER_WINDOW', 0)
         assert not Config.validate()
+
+
+class TestSweepVerdict:
+    """sweep_verdict maps a completed full sweep to a notice verdict."""
+
+    def _summary(self, **kw):
+        base = dict(started_at='t', dates_scraped=10)
+        base.update(kw)
+        return ScrapeRunSummary(**base)
+
+    def test_clean_quiet_sweep_is_ok_heartbeat(self):
+        assert sweep_verdict(self._summary(), 0) == ("ok", [])
+
+    def test_new_dates_is_changed(self):
+        verdict, facts = sweep_verdict(self._summary(new_dates_found=2), 0)
+        assert verdict == "changed"
+        assert facts == ["new dates 2"]
+
+    def test_changes_is_changed(self):
+        verdict, facts = sweep_verdict(self._summary(changes_detected=5), 0)
+        assert verdict == "changed"
+        assert facts == ["changes 5"]
+
+    def test_both_facts_in_order(self):
+        verdict, facts = sweep_verdict(self._summary(new_dates_found=1, changes_detected=3), 0)
+        assert verdict == "changed"
+        assert facts == ["new dates 1", "changes 3"]
+
+    def test_zero_counts_are_not_facts(self):
+        verdict, facts = sweep_verdict(self._summary(new_dates_found=0, changes_detected=0), 0)
+        assert (verdict, facts) == ("ok", [])
+
+    def test_partial_failure(self):
+        verdict, facts = sweep_verdict(self._summary(errors=['2026-10-26: timeout']), 1)
+        assert verdict == "FAILED"
+        assert facts[0] == "1 dates failed"
+        assert facts[1] == "2026-10-26: timeout"
+
+    def test_partial_failure_empty_errors_guard(self):
+        verdict, facts = sweep_verdict(self._summary(errors=[]), 1)
+        assert verdict == "FAILED"
+        assert facts == ["dates failed"]
+
+    def test_critical_failure(self):
+        verdict, facts = sweep_verdict(self._summary(errors=['horizon: db locked'] * 5), 2)
+        assert verdict == "FAILED"
+        assert facts[0] == "horizon: db locked"
+        assert facts[1] == "action: see journal"
+
+    def test_critical_failure_empty_errors_guard(self):
+        verdict, facts = sweep_verdict(self._summary(errors=[]), 2)
+        assert verdict == "FAILED"
+        assert facts == ["critical failure", "action: see journal"]
