@@ -49,9 +49,11 @@ post once (state unchanged).
 
 ## Action
 
-- listing: the sender module under src/ plus daily.py wiring and tests
-  (PR link added on merge); posts are journal-first and best-effort, so
-  a failed notice never changes the sweep's exit code.
+- listing: sender module under src/ plus daily.py wiring and tests,
+  247 passing. Landed on main as e397198 (2026-12-31) — pushed
+  directly, not via PR: a housekeeping slip after the test branch was
+  deleted, flagged here for the record. Posts are journal-first and
+  best-effort, so a failed notice never changes the sweep's exit code.
 - tinsnip PR #37 (merged): listing-maintain.container joins
   signal-net.
 - gateway box: the three SIGNAL env keys appended to the on-box
