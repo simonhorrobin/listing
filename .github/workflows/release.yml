@@ -64,7 +64,6 @@ jobs:
             type=semver,pattern={{version}}
           labels: |
             com.dynamicalsystem.commit-subject=${{ steps.subject.outputs.subject }}
-            org.dynamicalsystem.timer.maintain=*-*-* *:0/5:00
 
       - name: Build and push
         uses: docker/build-push-action@v7
