@@ -2,7 +2,7 @@
 loop: timer-label-live-test
 product: listing
 owner: simonhorrobin
-status: Act
+status: Closed
 parent: null
 blocked-by: []
 worktrees: []
@@ -10,11 +10,11 @@ prs: []
 triggers: []
 ---
 
-# Timer label live test
+# [ARCHIVED] Timer label live test
 
 ## Status
 
-Act
+Closed
 
 **Owner:** simonhorrobin
 
@@ -60,20 +60,36 @@ notifier says what shipped.
 
 ## Action
 
-Not started. PR links and observations recorded as the sequence runs.
+Executed 2026-12-31. Four squash-merged PRs, each a one-line release.yml
+label change with a manual workflow_dispatch (the paths filter skips
+workflow-only changes):
+
+1. PR #5: valid label, hourly :45 UK — drop-in written with exactly
+   `[Timer]` / `OnCalendar=` / `OnCalendar=<label>`, timer moved :30 to
+   :45, `changed` line posted.
+2. PR #6: non-calendar label — rejected ("not a calendar expression"),
+   :45 schedule untouched, `FAILED` line posted (HTTP 201).
+3. PR #7: every-5-minutes label — rejected ("elapses 5 min apart, floor
+   is 15 min"), schedule untouched, `FAILED` posted.
+4. PR #8: label removed — drop-in deleted, timer returned to the
+   tinsnip unit-file schedule (hourly :30, next 17:30 UTC), `label
+   removed` line posted.
+
+All observations from the gateway's journal; the Signal lines reached
+the API (HTTP 201 each). The test branch was deleted after PR #8.
 
 ## Outcomes
 
 ### Outcome 1: The tinsnip timer-schedule-labels tests are exercised live
 
 Tests:
-- [ ] Valid label lands, drop-in appears, timer next-elapse moves
-- [ ] Malformed label rejected with schedule and Signal evidence
-- [ ] Below-floor label rejected with schedule and Signal evidence
-- [ ] Label removal restores the unit-file schedule
+- [x] Valid label lands, drop-in appears, timer next-elapse moves
+- [x] Malformed label rejected with schedule and Signal evidence
+- [x] Below-floor label rejected with schedule and Signal evidence
+- [x] Label removal restores the unit-file schedule
 
 ### Outcome 2: listing main ends where it started
 
 Tests:
-- [ ] release.yml holds no timer label after the sequence
-- [ ] the deployed image has no timer label after the sequence
+- [x] release.yml holds no timer label after the sequence
+- [x] the deployed image has no timer label after the sequence
