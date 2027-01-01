@@ -2,7 +2,7 @@
 loop: ops-notice-sender
 product: listing
 owner: simonhorrobin
-status: Act
+status: Closed
 parent: null
 blocked-by: []
 worktrees: []
@@ -10,11 +10,11 @@ prs: []
 triggers: []
 ---
 
-# Ops notice sender for the sweep
+# [ARCHIVED] Ops notice sender for the sweep
 
 ## Status
 
-Act
+Closed
 
 **Owner:** simonhorrobin
 
