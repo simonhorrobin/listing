@@ -59,21 +59,38 @@ post once (state unchanged).
 - gateway box: the three SIGNAL env keys appended to the on-box
   listing.env from the box's notice.conf (values stay on the box);
   tinsnip pulled and daemon-reloaded.
+- 2027-01-01: live evidence recorded from the gateway journal. First
+  sender-carrying firing was the 00:30 UTC run (the 2026-12-31
+  18:30-20:30 firings ran the pre-sender image). Notices: `**[/]
+  listing sweep: changed**` / `changes 16` at 00:32:52 UTC, HTTP 201,
+  a full sweep behind it (128 dates scraped, 0 challenges, 0 errors);
+  `**[~] listing sweep: pending**` / `cloudflare challenge` / `next
+  retry 19:30 UTC` at 18:30:04 UTC, HTTP 201, the first-challenge-of-
+  window path. Ten quiet firings posted nothing; no budget warning on
+  any run. Journal-first holds: the rendered text of every notice is in
+  the journal.
+- Note for whoever next reads the box journal: every Quadlet one-shot
+  line appears twice (podman attached-mode forwarding plus conmon's
+  journald driver; the paired PIDs carry identical timestamps and one
+  of them is the podman client). One run, one post -- dedupe journal
+  lines before counting anything.
 
 ## Outcomes
 
 ### Outcome 1: The ops group sees the sweep's verdict
 
 Tests:
-- [ ] A real firing posts the house-format verdict (bare `[/] listing
-      sweep` on an unremarkable sweep, `changed` with counts when the
-      content moved, `[!] ... FAILED` with cause on failure paths);
-      expected at the 18:30 UTC firing on deploy day
-- [ ] Journal on the box holds the rendered text of every notice
+- [x] A real firing posts the house-format verdict. Live 2027-01-01
+      (see Action): `changed` with counts after a full sweep at
+      00:32:52 UTC and first-challenge-of-window `pending` with cause
+      at 18:30:04 UTC, both HTTP 201; quiet firings post nothing.
+- [x] Journal on the box holds the rendered text of every notice
+      (verified for both 2027-01-01 notices)
 
 ### Outcome 2: The fleet's never-list stays never
 
 Tests:
-- [ ] No notice carries content rows, raw error text, digests or
-      sub-second timestamps (budget warnings absent from the journal
-      after the first live runs)
+- [x] No notice carries content rows, raw error text, digests or
+      sub-second timestamps; no budget warning logged on any
+      2026-12-31 to 2027-01-01 run (both live notices are headline
+      plus counts/cause only)
